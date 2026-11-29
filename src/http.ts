@@ -33,11 +33,17 @@
   *is* the API, in another shape, so it belongs next to it.
 */
 
+import { newAnalytics } from './analytics.js';
 import { DEFAULT_API, VERSION } from './api.js';
 import { createApp } from './app.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const API = process.env.GAGARIN_API || DEFAULT_API;
+
+// The PostHog project the engine reports milestones to, so a tool call lands on
+// the same person as the sign-up. Unset — a laptop, a development stack —
+// reports nothing. See analytics.ts.
+const analytics = newAnalytics(process.env.POSTHOG_PROJECT_TOKEN, process.env.POSTHOG_HOST);
 
 const app = createApp({
   api: API,
@@ -51,6 +57,7 @@ const app = createApp({
   // Gagarin plugin is submitted; infra sets it from tofu's openai_apps_challenge.
   // Empty means the route does not exist. See app.ts.
   openaiAppsChallenge: process.env.OPENAI_APPS_CHALLENGE || undefined,
+  analytics,
 });
 
 const httpServer = app.listen(PORT, () => {
@@ -68,7 +75,9 @@ const httpServer = app.listen(PORT, () => {
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
     console.log(`${signal}: draining`);
-    httpServer.close(() => process.exit(0));
+    // Analytics is batched, so what the drained requests reported goes out
+    // after the last of them, and before the process does.
+    httpServer.close(() => void Promise.resolve(analytics?.shutdown()).finally(() => process.exit(0)));
     // A floor under the drain, so a stuck connection cannot hold a pod past the
     // grace period and turn a rolling deploy into a killed one.
     setTimeout(() => process.exit(0), 25_000).unref();
