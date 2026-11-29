@@ -39,6 +39,7 @@ import {
   instrument,
   newSessionId,
   type BeforeSendFn,
+  type McpAnalytics,
 } from '@posthog/mcp';
 
 export { PostHog };
@@ -54,8 +55,8 @@ const EVENTS: ReadonlySet<string> = new Set([
   PostHogMCPAnalyticsEvent.Initialize,
   PostHogMCPAnalyticsEvent.ToolsList,
   PostHogMCPAnalyticsEvent.ToolCall,
-  // A tool name the agent made up, which is worth knowing: it is the tool it
-  // expected us to have.
+  // That the agent asked for a tool we do not have. Not which: the name is one
+  // it made up, so it is text it wrote — see `reduce`.
   PostHogMCPAnalyticsEvent.UnknownTool,
   // `gagarin://guide`, the one resource.
   PostHogMCPAnalyticsEvent.ResourcesList,
@@ -71,10 +72,11 @@ const PROPERTIES: ReadonlySet<string> = new Set([
   P.ErrorStatus,
   P.InputKeys,
   P.ListedToolNames,
-  P.ResourceName,
+  // The app, as its MCP client names itself at `initialize` — "openai-mcp",
+  // "claude-code". The raw User-Agent is not: it can carry a hostname and an
+  // OS, which is more than "which app" and more than the policy says.
   P.ClientName,
   P.ClientVersion,
-  P.ClientUserAgent,
   P.VendorClient,
   P.ProtocolVersion,
   P.ServerName,
@@ -108,6 +110,8 @@ export const reduce: BeforeSendFn = (event) => {
   }
   const code = errorCode(event.properties[P.ErrorMessage]);
   if (code) properties[P.ErrorMessage] = code;
+  // A tool name is ours only when the call reached a tool we registered.
+  if (event.event === PostHogMCPAnalyticsEvent.UnknownTool) delete properties[P.ToolName];
   return { ...event, properties };
 };
 
@@ -124,8 +128,8 @@ export function instrumentServer(
   server: McpServer,
   posthog: PostHog,
   caller: { email: string | null; session: string | undefined },
-): void {
-  instrument(server, posthog, {
+): McpAnalytics {
+  return instrument(server, posthog, {
     identify: async () => (caller.email ? { distinctId: caller.email } : null),
     sessionId: () => caller.session,
     context: false,
@@ -149,7 +153,9 @@ export function instrumentServer(
  *
  * Ours rather than the SDK's own token, which it can only add to a JSON
  * response: this transport streams, and its headers are gone before
- * `initialize` is answered. Set here, before the transport starts.
+ * `initialize` is answered. Set here, before the transport starts — and
+ * whether or not anything is reported, so a client sees the same protocol from
+ * a laptop as from production.
  */
 export function session(req: Request, res: Response): string | undefined {
   const replayed = decodeSessionId(req.get(MCP_SESSION_HEADER));

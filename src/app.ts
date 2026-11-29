@@ -293,16 +293,23 @@ export function createApp(config: AppConfig): Express {
     }
 
     const server = createServer(api);
-    if (config.analytics) {
-      instrumentServer(server, config.analytics, { email, session: session(req, res) });
-    }
+    const sessionId = session(req, res);
+    const reporting = config.analytics
+      ? instrumentServer(server, config.analytics, { email, session: sessionId })
+      : undefined;
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
 
     // Both are per-request and both must go when the response does, or a client
     // that hangs up mid-call leaves a server object behind for every one it made.
+    //
+    // And what this request reported goes out with it. The SDK reports a call
+    // after answering it, so the end of the stream is the first moment it is
+    // all there — and a pod drained later has nothing of this request's left
+    // to lose.
     res.on('close', () => {
       void transport.close();
       void server.close();
+      void reporting?.flush();
     });
 
     try {

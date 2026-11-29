@@ -44,7 +44,7 @@ const read = (req: IncomingMessage) =>
 const json = (res: import('node:http').ServerResponse, status: number, body: unknown) =>
   res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
 
-type Engine = (path: string, token: string) => { status: number; body: unknown } | undefined;
+type Engine = (path: string, token: string) => { status: number; body: unknown; delay?: number } | undefined;
 
 /**
  * The app, the engine stub and the PostHog stand-in, for one test.
@@ -79,6 +79,7 @@ async function harness(
       return json(res, 200, { account: EMAILS[token], can: ['deploy'] });
     }
     const answer = opts.engine?.(path, token) ?? { status: 200, body: { ok: true } };
+    if (answer.delay) await new Promise((r) => setTimeout(r, answer.delay));
     json(res, answer.status, answer.body);
   });
   const posthog = new PostHog('phc_test', {
@@ -124,7 +125,7 @@ async function call(base: string, token: string, body: unknown, session?: string
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
       Authorization: `Bearer ${token}`,
-      'User-Agent': 'openai-mcp/1.0.0',
+      'User-Agent': 'SomeClient/2 (host-confidential.local; Darwin 27)',
       ...(session ? { 'Mcp-Session-Id': session } : {}),
     },
     body: JSON.stringify(body),
@@ -192,11 +193,12 @@ test('nothing a caller sent or was answered reaches PostHog', async () => {
         'proj-confidential',
         'svc-confidential',
         'answer.confidential.example',
+        'host-confidential',
         'tok-A',
       ]) {
         assert.ok(!wire.includes(leak), `${leak} reached PostHog`);
       }
-      assert.ok(!/\$mcp_(parameters|response|tool_description)/.test(wire));
+      assert.ok(!/\$mcp_(parameters|response|tool_description|client_user_agent)/.test(wire));
     },
     {
       engine: () => ({
@@ -205,6 +207,18 @@ test('nothing a caller sent or was answered reaches PostHog', async () => {
       }),
     },
   );
+});
+
+test('a tool the agent made up is reported without the name it made up', async () => {
+  await harness(async ({ rpc, flush, raw }) => {
+    const res = await rpc('tok-A', 'tools/call', { name: 'deploy_acme-confidential', arguments: {} });
+    assert.equal(res.result.isError, true);
+    const sent = await flush();
+    const unknown = sent.find((e) => e.event === '$mcp_unknown_tool');
+    assert.ok(unknown, 'the attempt is reported at all');
+    assert.equal(unknown.distinct_id, 'a@example.com');
+    assert.ok(!raw.join('\n').includes('confidential'));
+  });
 });
 
 test('a refusal reaches PostHog as its code and nothing else', async () => {
@@ -241,7 +255,8 @@ test('a refusal reaches PostHog as its code and nothing else', async () => {
 test('each call is credited to whoever made it, however they interleave', async () => {
   await harness(
     async ({ rpc, flush }) => {
-      // Engine answers are slowed for A, so B's requests overtake A's mid-flight.
+      // A's engine answers are held back, so B's requests start and finish while
+      // A's are in flight.
       await Promise.all(
         Array.from({ length: 6 }, (_, i) =>
           i % 2 === 0
@@ -258,13 +273,11 @@ test('each call is credited to whoever made it, however they interleave', async 
       for (const e of billing) assert.equal(e.distinct_id, 'b@example.com');
     },
     {
-      engine: (path, token) => {
-        if (token === 'tok-A') {
-          const until = Date.now() + 30;
-          while (Date.now() < until);
-        }
-        return { status: 200, body: path.includes('billing') ? { balance: 1 } : [] };
-      },
+      engine: (path, token) => ({
+        status: 200,
+        body: path.includes('billing') ? { balance: 1 } : [],
+        delay: token === 'tok-A' ? 30 : 0,
+      }),
     },
   );
 });
@@ -304,6 +317,17 @@ test('a connection is one session, named for its client, from the handshake on',
       assert.equal(e.properties.$mcp_client_name, 'openai-mcp');
     }
   });
+});
+
+test('a session is handed out whether or not anything is reported', async () => {
+  await harness(
+    async ({ rpc }) => {
+      const init = await initialize(rpc, 'tok-A');
+      assert.equal(init.status, 200);
+      assert.ok(init.session);
+    },
+    { analytics: false },
+  );
 });
 
 test('reporting changes no tool, no schema and no answer', async () => {

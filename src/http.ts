@@ -75,11 +75,12 @@ const httpServer = app.listen(PORT, () => {
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
     console.log(`${signal}: draining`);
-    // Analytics is batched, so what the drained requests reported goes out
-    // after the last of them, and before the process does.
-    httpServer.close(() => void Promise.resolve(analytics?.shutdown()).finally(() => process.exit(0)));
+    // Each request sends its own reports when it ends (app.ts); shutting the
+    // client down after the last one catches anything still on its way.
+    const exit = () => void Promise.resolve(analytics?.shutdown(5_000)).finally(() => process.exit(0));
+    httpServer.close(exit);
     // A floor under the drain, so a stuck connection cannot hold a pod past the
     // grace period and turn a rolling deploy into a killed one.
-    setTimeout(() => process.exit(0), 25_000).unref();
+    setTimeout(exit, 25_000).unref();
   });
 }
