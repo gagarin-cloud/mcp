@@ -45,7 +45,9 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@posthog/mcp": "1.8.2",
     "express": "^5.2.1",
+    "posthog-node": "6.2.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

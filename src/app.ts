@@ -10,6 +10,7 @@
 import express, { type Express, type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
+import { instrumentServer, session, type PostHog } from './analytics.js';
 import { Api, ApiFailure, VERSION } from './api.js';
 import { createServer } from './server.js';
 
@@ -28,6 +29,9 @@ export type AppConfig = {
    *  `/.well-known/openai-apps-challenge` to prove this hostname is ours.
    *  Unset, the path does not exist. */
   openaiAppsChallenge?: string;
+  /** Where each handshake, listing and tool call is reported, under the
+   *  caller's email. Unset, nothing is reported. See analytics.ts. */
+  analytics?: PostHog;
 };
 
 /** The one scope gagarin grants. There is no destroy scope; see the engine. */
@@ -271,10 +275,15 @@ export function createApp(config: AppConfig): Express {
       having, `[unreachable]` with what to do about it, behind a transport fault
       a client shows as "could not connect", and would make `platform_health`
       unaskable at exactly the moment it matters.
+
+      The same answer names the account, which is who analytics reports this
+      request's calls under — null whenever it did not answer.
     */
+    let email: string | null = null;
     if (req.method === 'POST') {
       try {
-        await api.call('/v1/whoami', { timeoutMs: 10_000 });
+        const me = await api.call<{ account?: unknown }>('/v1/whoami', { timeoutMs: 10_000 });
+        if (typeof me?.account === 'string' && me.account) email = me.account;
       } catch (err) {
         if (err instanceof ApiFailure && err.status === 401) {
           refuse(res, 'this Gagarin credential is expired or revoked: sign in again', 'invalid_token');
@@ -284,13 +293,23 @@ export function createApp(config: AppConfig): Express {
     }
 
     const server = createServer(api);
+    const sessionId = session(req, res);
+    const reporting = config.analytics
+      ? instrumentServer(server, config.analytics, { email, session: sessionId })
+      : undefined;
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
 
     // Both are per-request and both must go when the response does, or a client
     // that hangs up mid-call leaves a server object behind for every one it made.
+    //
+    // And what this request reported goes out with it. The SDK reports a call
+    // after answering it, so the end of the stream is the first moment it is
+    // all there — and a pod drained later has nothing of this request's left
+    // to lose.
     res.on('close', () => {
       void transport.close();
       void server.close();
+      void reporting?.flush();
     });
 
     try {

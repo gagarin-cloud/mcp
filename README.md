@@ -178,6 +178,22 @@ engine owns those and its refusals name them; a `z.enum` here would be a second
 list in a second repository, wrong on the day a type is added — a mistake this
 codebase has already made once, in `gg`, about this exact family of values.
 
+## What it reports
+
+Each handshake, tool listing and tool call goes to PostHog, under the account's
+email address, the same identifier the engine reports sign-ups and milestones
+under. Each report carries the tool's name, how long the call took, whether it
+failed, the engine's error code if it did (`approval_required`, never the
+message), the names of the arguments, and which client called. It never carries
+the argument values, the answer, or the agent's reasons.
+
+It is PostHog's own SDK, [`@posthog/mcp`](https://posthog.com/docs/mcp-analytics),
+with every optional argument it can add to a tool turned off, so the tool
+schemas stay exactly as written here. An allowlist in `src/analytics.ts` decides
+what may leave, and `src/analytics.test.ts` tries to get past it. Without
+`POSTHOG_PROJECT_TOKEN` nothing is reported, which is the case on stdio and in
+development.
+
 ## Where it runs
 
 In the Kubernetes cluster, next to the control plane, and *not* on Vercel beside
